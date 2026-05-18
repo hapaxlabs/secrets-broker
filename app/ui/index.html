@@ -1,0 +1,1206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Secrets Broker</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+:root {
+  --bg: #f3f4f6;
+  --surface: #ffffff;
+  --surface2: #f9fafb;
+  --border: #e5e7eb;
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-light: #eff6ff;
+  --danger: #dc2626;
+  --danger-light: #fef2f2;
+  --success: #16a34a;
+  --success-light: #f0fdf4;
+  --warn: #d97706;
+  --warn-light: #fffbeb;
+  --text: #111827;
+  --text2: #6b7280;
+  --text3: #9ca3af;
+  --sidebar-w: 240px;
+  --sidebar-collapsed: 56px;
+  --mono: 'Courier New', monospace;
+}
+body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif; font-size: 14px; }
+
+/* ── Layout ───────────────────────────────────────────────────────── */
+#shell { display: flex; height: 100vh; overflow: hidden; }
+
+/* ── Sidebar ──────────────────────────────────────────────────────── */
+#sidebar {
+  width: var(--sidebar-collapsed);
+  background: #1e293b;
+  display: flex; flex-direction: column;
+  transition: width 0.2s ease;
+  overflow: hidden;
+  flex-shrink: 0;
+  z-index: 10;
+}
+#sidebar:hover, #sidebar.pinned { width: var(--sidebar-w); }
+
+.sidebar-logo {
+  display: flex; align-items: center; gap: 10px;
+  padding: 16px 12px; border-bottom: 1px solid #334155;
+  min-height: 56px; overflow: hidden; white-space: nowrap;
+}
+.sidebar-logo svg { flex-shrink: 0; }
+.sidebar-logo-text { font-size: 14px; font-weight: 700; color: #f8fafc; opacity: 0; transition: opacity 0.15s; }
+#sidebar:hover .sidebar-logo-text, #sidebar.pinned .sidebar-logo-text { opacity: 1; }
+
+.sidebar-pin {
+  margin-left: auto; background: none; border: none; cursor: pointer;
+  color: #94a3b8; padding: 4px; flex-shrink: 0; display: none;
+  border-radius: 4px;
+}
+#sidebar:hover .sidebar-pin, #sidebar.pinned .sidebar-pin { display: block; }
+.sidebar-pin:hover { color: #f8fafc; }
+.sidebar-pin.active { color: var(--accent); }
+
+nav.sidebar-nav { flex: 1; padding: 8px 0; overflow: hidden; }
+
+.nav-item {
+  display: flex; align-items: center; gap: 12px;
+  padding: 10px 12px; cursor: pointer; white-space: nowrap;
+  color: #94a3b8; border: none; background: none; width: 100%;
+  text-align: left; font-size: 13px; font-weight: 500;
+  border-radius: 0; transition: background .15s, color .15s;
+  position: relative;
+}
+.nav-item:hover { background: #334155; color: #f8fafc; }
+.nav-item.active { background: #1d4ed8; color: #fff; }
+.nav-item svg { flex-shrink: 0; }
+.nav-item-label { opacity: 0; transition: opacity 0.15s; }
+#sidebar:hover .nav-item-label, #sidebar.pinned .nav-item-label { opacity: 1; }
+.nav-badge {
+  margin-left: auto; background: var(--warn); color: #000;
+  font-size: 10px; font-weight: 700; padding: 1px 6px;
+  border-radius: 999px; display: none; flex-shrink: 0;
+}
+.nav-badge.show { display: inline-block; }
+
+/* ── Main content ──────────────────────────────────────────────────── */
+#main { flex: 1; display: flex; flex-direction: column; overflow: hidden; }
+
+.topbar {
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  padding: 0 24px; height: 52px; display: flex; align-items: center; gap: 12px;
+  flex-shrink: 0;
+}
+.topbar-title { font-size: 16px; font-weight: 600; }
+.topbar-status { margin-left: auto; }
+.status-badge {
+  font-size: 11px; font-weight: 600; padding: 3px 10px;
+  border-radius: 999px; letter-spacing: .03em;
+}
+.status-locked { background: var(--danger-light); color: var(--danger); }
+.status-unlocked { background: var(--success-light); color: var(--success); }
+
+.content { flex: 1; overflow-y: auto; padding: 24px; }
+
+/* ── Pages ──────────────────────────────────────────────────────────── */
+.page { display: none; }
+.page.active { display: block; }
+
+/* ── Cards ──────────────────────────────────────────────────────────── */
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 8px; padding: 20px; margin-bottom: 16px;
+}
+.card-header {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 16px;
+}
+.card-title {
+  font-size: 12px; font-weight: 600; color: var(--text2);
+  text-transform: uppercase; letter-spacing: .06em;
+}
+
+/* ── Forms ──────────────────────────────────────────────────────────── */
+.form-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 12px; }
+label { display: block; font-size: 12px; font-weight: 500; color: var(--text2); margin-bottom: 4px; }
+input[type=text], input[type=password], input[type=date], select, textarea {
+  width: 100%; background: var(--surface); border: 1px solid var(--border);
+  border-radius: 6px; color: var(--text); padding: 7px 10px; font-size: 13px;
+  outline: none; font-family: inherit; transition: border-color .15s;
+}
+input:focus, select:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #dbeafe; }
+textarea { resize: vertical; min-height: 70px; font-family: var(--mono); }
+
+/* ── Buttons ──────────────────────────────────────────────────────────── */
+.btn {
+  border: none; border-radius: 6px; padding: 7px 16px; font-size: 13px;
+  font-weight: 500; cursor: pointer; transition: opacity .15s, background .15s;
+  display: inline-flex; align-items: center; gap: 6px;
+}
+.btn:hover { opacity: .88; }
+.btn-primary { background: var(--accent); color: #fff; }
+.btn-primary:hover { background: var(--accent-hover); opacity: 1; }
+.btn-danger { background: var(--danger); color: #fff; }
+.btn-success { background: var(--success); color: #fff; }
+.btn-ghost { background: var(--surface); color: var(--text); border: 1px solid var(--border); }
+.btn-ghost:hover { background: var(--bg); opacity: 1; }
+.btn-sm { padding: 4px 10px; font-size: 12px; }
+.btn-warn { background: var(--warn); color: #fff; }
+
+/* ── Tables ──────────────────────────────────────────────────────────── */
+.table-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th {
+  text-align: left; font-size: 11px; font-weight: 600; color: var(--text2);
+  text-transform: uppercase; letter-spacing: .06em; padding: 8px 12px;
+  border-bottom: 2px solid var(--border); background: var(--surface2);
+}
+td { padding: 10px 12px; border-bottom: 1px solid var(--border); font-size: 13px; vertical-align: middle; }
+tr:last-child td { border-bottom: none; }
+tr.edit-row td { padding: 0; border-bottom: none; }
+.mono { font-family: var(--mono); font-size: 12px; word-break: break-all; }
+
+/* ── Expiry badges ──────────────────────────────────────────────────── */
+.badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 999px; }
+.badge-expired { background: var(--danger-light); color: var(--danger); }
+.badge-warn { background: var(--warn-light); color: var(--warn); border: 1px solid #fde68a; }
+.badge-ok { background: var(--success-light); color: var(--success); }
+.badge-type { background: #e0e7ff; color: #4338ca; }
+
+/* ── Approval cards ──────────────────────────────────────────────────── */
+.approval-card {
+  background: var(--surface); border: 1px solid #fcd34d; border-left: 4px solid var(--warn);
+  border-radius: 8px; padding: 16px; margin-bottom: 12px;
+}
+.approval-tool { font-size: 13px; font-weight: 600; color: var(--warn); }
+.approval-session { font-size: 11px; color: var(--text2); margin-top: 2px; }
+.approval-args {
+  background: var(--bg); border-radius: 6px; padding: 10px;
+  font-family: var(--mono); font-size: 12px; white-space: pre-wrap;
+  margin: 10px 0; color: var(--text); border: 1px solid var(--border);
+}
+.approval-timer { font-size: 12px; color: var(--text2); margin-bottom: 10px; }
+.approval-actions { display: flex; gap: 8px; }
+
+/* ── Inline edit panel ──────────────────────────────────────────────── */
+.edit-panel {
+  background: var(--surface2); border-top: 2px solid var(--accent);
+  padding: 16px 20px;
+}
+.edit-panel .form-row { margin-bottom: 10px; }
+
+/* ── Password strength ──────────────────────────────────────────────── */
+.strength-bar-wrap { height: 4px; background: var(--border); border-radius: 2px; margin-top: 6px; }
+.strength-bar { height: 100%; border-radius: 2px; transition: width .3s, background .3s; width: 0; }
+.strength-label { font-size: 11px; margin-top: 4px; font-weight: 600; }
+
+/* ── Alert / info boxes ──────────────────────────────────────────────── */
+.alert { padding: 10px 14px; border-radius: 6px; font-size: 13px; margin-bottom: 16px; }
+.alert-info { background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; }
+.alert-success { background: var(--success-light); border: 1px solid #bbf7d0; color: #166534; }
+.alert-error { background: var(--danger-light); border: 1px solid #fecaca; color: #991b1b; }
+.alert-warn { background: var(--warn-light); border: 1px solid #fde68a; color: #92400e; }
+
+/* ── Code block ──────────────────────────────────────────────────────── */
+.code-block {
+  background: #1e293b; color: #e2e8f0; border-radius: 8px; padding: 14px 16px;
+  font-family: var(--mono); font-size: 12px; white-space: pre; overflow-x: auto;
+  margin-top: 8px; line-height: 1.6;
+}
+
+/* ── Empty state ──────────────────────────────────────────────────────── */
+.empty { text-align: center; color: var(--text2); padding: 48px 0; font-size: 13px; }
+.empty svg { display: block; margin: 0 auto 12px; opacity: .3; }
+
+/* ── Toast ──────────────────────────────────────────────────────────── */
+#toast {
+  position: fixed; bottom: 24px; right: 24px;
+  background: #1e293b; color: #f8fafc; border-radius: 8px;
+  padding: 10px 18px; font-size: 13px; opacity: 0;
+  transition: opacity .25s; pointer-events: none; z-index: 999;
+}
+#toast.show { opacity: 1; }
+
+/* ── Unlock screen ──────────────────────────────────────────────────── */
+#unlock-screen {
+  position: fixed; inset: 0; background: #0f172a;
+  display: flex; align-items: center; justify-content: center; z-index: 100;
+}
+.unlock-card {
+  width: 400px; background: #1e293b; border: 1px solid #334155;
+  border-radius: 12px; padding: 36px;
+}
+.unlock-logo { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; }
+.unlock-logo-icon { background: var(--accent); border-radius: 8px; padding: 8px; display: flex; }
+.unlock-card h2 { font-size: 20px; font-weight: 700; color: #f8fafc; }
+.unlock-card p { font-size: 13px; color: #94a3b8; margin: 6px 0 24px; }
+.unlock-card label { color: #cbd5e1; }
+.unlock-card input {
+  background: #0f172a; border-color: #475569; color: #f8fafc; margin-bottom: 12px;
+}
+.unlock-card input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px #1e3a5f; }
+.unlock-err { color: #f87171; font-size: 12px; margin-bottom: 10px; min-height: 16px; }
+
+/* ── Section heading ──────────────────────────────────────────────────── */
+.section-h { font-size: 18px; font-weight: 700; margin-bottom: 16px; }
+.section-sub { font-size: 13px; color: var(--text2); margin-bottom: 20px; margin-top: -10px; }
+
+/* ── Pill ──────────────────────────────────────────────────────────── */
+.pill { display: inline-block; background: #e0e7ff; color: #3730a3; border-radius: 4px; padding: 2px 6px; font-size: 11px; margin: 1px; font-family: var(--mono); }
+
+/* ── Token display ──────────────────────────────────────────────────── */
+.token-box {
+  background: #0f172a; color: #7dd3fc; border-radius: 6px;
+  padding: 10px 14px; font-family: var(--mono); font-size: 13px;
+  word-break: break-all; margin-top: 8px; border: 1px solid #1e3a5f;
+}
+</style>
+</head>
+<body>
+
+<!-- Unlock screen -->
+<div id="unlock-screen">
+  <div class="unlock-card">
+    <div class="unlock-logo">
+      <div class="unlock-logo-icon">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+        </svg>
+      </div>
+      <div>
+        <h2>Secrets Broker</h2>
+      </div>
+    </div>
+    <p>Enter your master password to decrypt the vault and start a secure session.</p>
+    <label>Master Password</label>
+    <input type="password" id="master-pw" placeholder="Master password" autocomplete="current-password"/>
+    <div class="unlock-err" id="unlock-err"></div>
+    <button class="btn btn-primary" style="width:100%;justify-content:center;margin-top:4px" onclick="unlock()">Unlock</button>
+  </div>
+</div>
+
+<!-- Main shell (hidden until unlocked) -->
+<div id="shell" style="display:none">
+
+  <!-- Sidebar -->
+  <div id="sidebar">
+    <div class="sidebar-logo">
+      <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+      </svg>
+      <span class="sidebar-logo-text">Secrets Broker</span>
+      <button class="sidebar-pin" id="pin-btn" onclick="togglePin()" title="Pin sidebar">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z"/>
+        </svg>
+      </button>
+    </div>
+
+    <nav class="sidebar-nav">
+      <button class="nav-item active" onclick="showPage('approvals')" id="nav-approvals">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>
+        </svg>
+        <span class="nav-item-label">Approvals</span>
+        <span class="nav-badge" id="approvals-badge">0</span>
+      </button>
+      <button class="nav-item" onclick="showPage('secrets')" id="nav-secrets">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="8" cy="15" r="4"/><line x1="12" y1="15" x2="20" y2="15"/><line x1="17" y1="12" x2="17" y2="18"/>
+        </svg>
+        <span class="nav-item-label">Secrets</span>
+        <span class="nav-badge" id="secrets-badge">0</span>
+      </button>
+      <button class="nav-item" onclick="showPage('hosts')" id="nav-hosts">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/>
+        </svg>
+        <span class="nav-item-label">Hosts</span>
+      </button>
+      <button class="nav-item" onclick="showPage('audit')" id="nav-audit">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/>
+          <line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>
+        </svg>
+        <span class="nav-item-label">Audit Log</span>
+      </button>
+      <button class="nav-item" onclick="showPage('settings')" id="nav-settings">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="3"/>
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>
+        </svg>
+        <span class="nav-item-label">Settings</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Main area -->
+  <div id="main">
+    <div class="topbar">
+      <span class="topbar-title" id="topbar-title">Approvals</span>
+      <div class="topbar-status" style="display:flex;align-items:center;gap:12px">
+        <span class="status-badge status-unlocked">Unlocked</span>
+        <button class="btn btn-ghost btn-sm" onclick="logout()">Log out</button>
+      </div>
+    </div>
+
+    <div class="content">
+
+      <!-- ── Approvals page ─────────────────────────────────────── -->
+      <div class="page active" id="page-approvals">
+        <h2 class="section-h">Pending Approvals</h2>
+        <p class="section-sub">Actions waiting for your approval before the broker forwards them.</p>
+        <div id="approvals-list">
+          <div class="empty">
+            <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+            No pending approvals
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Secrets page ──────────────────────────────────────── -->
+      <div class="page" id="page-secrets">
+        <h2 class="section-h">Secrets</h2>
+        <p class="section-sub">Manage credentials stored in the encrypted vault.</p>
+
+        <!-- Add secret form -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Add Secret</span>
+          </div>
+          <datalist id="service-names">
+            <option value="github_token"/><option value="gitlab_token"/><option value="bitbucket_token"/>
+            <option value="aws_access_key"/><option value="aws_secret_key"/>
+            <option value="openai_api_key"/><option value="anthropic_api_key"/>
+            <option value="stripe_api_key"/><option value="twilio_auth_token"/>
+            <option value="sendgrid_api_key"/><option value="slack_bot_token"/>
+            <option value="datadog_api_key"/><option value="pagerduty_token"/>
+            <option value="docker_hub_token"/><option value="npm_token"/>
+            <option value="ssh_prod"/><option value="ssh_staging"/><option value="ssh_dev"/>
+          </datalist>
+          <div class="form-row">
+            <div>
+              <label>Name *</label>
+              <input type="text" id="s-name" list="service-names" placeholder="e.g. github_token"/>
+            </div>
+            <div>
+              <label>Type *</label>
+              <select id="s-type" onchange="onTypeChange()">
+                <option value="api_token">api_token</option>
+                <option value="ssh_password">ssh_password</option>
+                <option value="ssh_key">ssh_key</option>
+              </select>
+            </div>
+            <div>
+              <label>Value *</label>
+              <input type="password" id="s-value" placeholder="Secret value" oninput="updateStrength(this.value, 's-strength')"/>
+              <div id="s-strength-wrap" style="display:none">
+                <div class="strength-bar-wrap"><div class="strength-bar" id="s-strength-bar"></div></div>
+                <div class="strength-label" id="s-strength-label"></div>
+              </div>
+            </div>
+            <div>
+              <label>Expires At</label>
+              <input type="date" id="s-expires"/>
+            </div>
+            <div>
+              <label>Description</label>
+              <input type="text" id="s-desc" placeholder="Optional note"/>
+            </div>
+          </div>
+          <div class="form-row">
+            <div>
+              <label>Trusted Domains <span style="color:var(--text2)">(auto-approve, comma-separated)</span></label>
+              <input type="text" id="s-domains" placeholder="*.googleapis.com, api.github.com"/>
+            </div>
+            <div>
+              <label>Auto-approve timeout (min, 0 = unlimited)</label>
+              <input type="number" id="s-autoapprove" value="0" min="0" style="width:100px"/>
+            </div>
+            <div>
+              <label>Inject As <span style="color:var(--text2)">(for api_call tool)</span></label>
+              <input type="text" id="s-inject" list="inject-options" value="bearer"/>
+              <datalist id="inject-options">
+                <option value="bearer"/>
+                <option value="header:X-Api-Key"/>
+                <option value="header:Authorization"/>
+                <option value="query:key"/>
+                <option value="query:token"/>
+                <option value="query:api_key"/>
+              </datalist>
+            </div>
+          </div>
+          <div id="s-strength-warn" class="alert alert-warn" style="display:none">
+            Weak password — consider using a stronger credential before saving.
+          </div>
+          <button class="btn btn-primary" onclick="addSecret()">Add Secret</button>
+        </div>
+
+        <!-- Secrets table -->
+        <div class="card" style="padding:0">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Name</th>
+                  <th>Type</th>
+                  <th>Expiry</th>
+                  <th style="width:120px">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="secrets-tbody">
+                <tr><td colspan="4"><div class="empty">No secrets yet</div></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Sessions page ────────────────────────────────────── -->
+      <div class="page" id="page-sessions">
+        <h2 class="section-h">Sessions</h2>
+        <p class="section-sub">MCP session tokens for LLM clients. Each token authorises a Claude session to call MCP tools.</p>
+
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Create Session</span>
+          </div>
+          <div class="form-row">
+            <div>
+              <label>Session Label</label>
+              <input type="text" id="sess-label" placeholder="Claude session"/>
+            </div>
+          </div>
+          <button class="btn btn-primary" onclick="createSession()">Create Token</button>
+          <div id="new-token-wrap" style="display:none; margin-top:14px">
+            <div class="alert alert-success" style="margin-bottom:8px">
+              Token created. Copy it now — it will not be shown again.
+            </div>
+            <div class="token-box" id="new-token-val"></div>
+          </div>
+        </div>
+
+        <div class="card" style="padding:0">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Label</th><th>Token (prefix)</th><th>Expires</th><th>Actions</th></tr>
+              </thead>
+              <tbody id="sessions-tbody">
+                <tr><td colspan="4"><div class="empty">No active sessions</div></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <!-- Proxy setup instructions -->
+        <div class="card">
+          <div class="card-header">
+            <span class="card-title">Proxy Setup</span>
+          </div>
+          <p style="font-size:13px; color:var(--text2); margin-bottom:12px">
+            To use the MITM proxy, the LLM environment must trust the broker CA cert and route HTTP/HTTPS traffic through port 8888.
+          </p>
+          <div class="code-block"># 1. Download the CA cert
+curl http://localhost:8080/api/ca/cert -o broker-ca.crt
+
+# 2. Trust the CA (macOS)
+sudo security add-trusted-cert -d -r trustRoot \
+  -k /Library/Keychains/System.keychain broker-ca.crt
+
+# 3. Trust the CA (Ubuntu/Debian)
+sudo cp broker-ca.crt /usr/local/share/ca-certificates/broker-ca.crt
+sudo update-ca-certificates
+
+# 4. Set proxy environment variables
+export HTTP_PROXY=http://localhost:8888
+export HTTPS_PROXY=http://localhost:8888
+
+# 5. Get a placeholder token via MCP, then use it
+# get_placeholder("github_token") → BRK_a1b2c3d4e5f6g7h8
+curl -H "Authorization: Bearer BRK_a1b2c3d4e5f6g7h8" \
+  https://api.github.com/user</div>
+        </div>
+      </div>
+
+      <!-- ── Hosts page ──────────────────────────────────────────────────────────── -->
+      <div class="page" id="page-hosts">
+        <h2 class="section-h">Hosts</h2>
+        <p class="section-sub">Trusted MCP Hosts that can connect to the broker and access secrets.</p>
+
+        <!-- Enroll new host -->
+        <div class="card">
+          <div class="card-header"><span class="card-title">Enroll New Host</span></div>
+          <div class="form-row">
+            <div>
+              <label>Host Label</label>
+              <input type="text" id="h-label" placeholder="e.g. finance-agent-01"/>
+            </div>
+          </div>
+          <button class="btn btn-primary" onclick="generateEnrollmentCode()">Generate Enrollment Code</button>
+          <div id="enrollment-result" style="display:none;margin-top:16px">
+            <div class="alert alert-success" style="margin-bottom:8px">
+              Code expires in 10 minutes. Run the enrollment script on the host machine now.
+            </div>
+            <label>Enrollment Code</label>
+            <div class="token-box" id="enrollment-code-val" style="margin-bottom:12px"></div>
+            <label>Run on the host machine:</label>
+            <div class="code-block" id="enrollment-cmd"></div>
+          </div>
+        </div>
+
+        <!-- Enrolled hosts table -->
+        <div class="card" style="padding:0">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Label</th>
+                  <th>Host ID</th>
+                  <th>Enrolled</th>
+                  <th>Allowed Secrets</th>
+                  <th>Status</th>
+                  <th style="width:160px">Actions</th>
+                </tr>
+              </thead>
+              <tbody id="hosts-tbody">
+                <tr><td colspan="6"><div class="empty">No hosts enrolled yet</div></td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Audit Log page ───────────────────────────────────── -->
+      <div class="page" id="page-audit">
+        <h2 class="section-h">Audit Log</h2>
+        <p class="section-sub">All approved and denied actions. Secret values are always redacted.</p>
+        <div class="card" style="padding:0">
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Time</th><th>Session</th><th>Tool</th><th>Args</th><th>Result</th><th>OK</th><th>ms</th></tr>
+              </thead>
+              <tbody id="audit-tbody">
+                <tr><td colspan="7"><div class="empty">No audit entries</div></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div style="padding:12px 16px; border-top:1px solid var(--border)">
+            <button class="btn btn-ghost btn-sm" onclick="loadAudit()">Refresh</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ── Settings page ────────────────────────────────────── -->
+      <div class="page" id="page-settings">
+        <h2 class="section-h">Settings</h2>
+        <p class="section-sub">Configure broker behaviour.</p>
+        <div class="card">
+          <div class="form-row">
+            <div>
+              <label>Output Scrub Mode</label>
+              <select id="cfg-scrub">
+                <option value="off">off — raw output</option>
+                <option value="scrub_known" selected>scrub_known — redact secret values</option>
+                <option value="human_gate">human_gate — human reviews output</option>
+              </select>
+            </div>
+            <div>
+              <label>Approval Timeout (seconds)</label>
+              <input type="text" id="cfg-timeout" value="60"/>
+            </div>
+            <div>
+              <label>Session TTL (hours)</label>
+              <input type="text" id="cfg-ttl" value="8"/>
+            </div>
+            <div>
+              <label>Expiry Warning (days before)</label>
+              <input type="text" id="cfg-expiry-warn" value="7"/>
+            </div>
+          </div>
+          <button class="btn btn-primary" onclick="saveSettings()">Save Settings</button>
+        </div>
+      </div>
+
+    </div><!-- /content -->
+  </div><!-- /main -->
+</div><!-- /shell -->
+
+<div id="toast"></div>
+
+<script>
+// ── State ──────────────────────────────────────────────────────────────────────
+let sseSource = null;
+let pendingTimers = {};
+let currentPage = 'approvals';
+let expiryWarningDays = 7;
+let editingSecret = null;
+
+// ── Unlock ─────────────────────────────────────────────────────────────────────
+async function unlock() {
+  const masterPw = document.getElementById('master-pw').value;
+  const errEl = document.getElementById('unlock-err');
+  errEl.textContent = '';
+  try {
+    const res = await fetch('/api/unlock', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ password: masterPw }),
+    });
+    const data = await res.json();
+    if (!res.ok) { errEl.textContent = data.detail || 'Unlock failed'; return; }
+    finishUnlock();
+  } catch (e) {
+    errEl.textContent = 'Network error: ' + e.message;
+  }
+}
+
+function finishUnlock() {
+  document.getElementById('unlock-screen').style.display = 'none';
+  document.getElementById('shell').style.display = 'flex';
+  loadSettings();
+  connectSSE();
+  loadApprovals();
+  loadSecrets();
+}
+
+// ── Check if already unlocked on load ─────────────────────────────────────────
+window.addEventListener('load', async () => {
+  const res = await fetch('/api/secrets', { credentials: 'include' });
+  if (res.ok) finishUnlock();
+});
+
+// ── Logout ─────────────────────────────────────────────────────────────────────
+async function logout() {
+  await fetch('/api/logout', { method: 'POST', credentials: 'include' });
+  location.reload();
+}
+
+// ── SSE ────────────────────────────────────────────────────────────────────────
+function connectSSE() {
+  if (sseSource) sseSource.close();
+  sseSource = new EventSource('/api/approvals/stream', { withCredentials: true });
+  sseSource.onmessage = (e) => {
+    const ev = JSON.parse(e.data);
+    if (ev.type === 'new') addApprovalCard(ev);
+    else if (ev.type === 'resolved') removeApprovalCard(ev.id);
+  };
+  sseSource.onerror = () => setTimeout(connectSSE, 3000);
+}
+
+// ── Navigation ─────────────────────────────────────────────────────────────────
+const pageTitles = {
+  approvals: 'Approvals', secrets: 'Secrets',
+  hosts: 'Hosts', audit: 'Audit Log', settings: 'Settings'
+};
+
+function showPage(name) {
+  currentPage = name;
+  document.querySelectorAll('.page').forEach(p => p.classList.remove('active'));
+  document.getElementById('page-' + name).classList.add('active');
+  document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
+  document.getElementById('nav-' + name).classList.add('active');
+  document.getElementById('topbar-title').textContent = pageTitles[name];
+  if (name === 'secrets') loadSecrets();
+
+  if (name === 'audit') loadAudit();
+  if (name === 'hosts') loadHosts();
+  if (name === 'settings') loadSettings();
+}
+
+function togglePin() {
+  const sb = document.getElementById('sidebar');
+  const btn = document.getElementById('pin-btn');
+  sb.classList.toggle('pinned');
+  btn.classList.toggle('active');
+}
+
+// ── Approvals ──────────────────────────────────────────────────────────────────
+async function loadApprovals() {
+  const res = await fetch('/api/approvals');
+  const data = await res.json();
+  const list = document.getElementById('approvals-list');
+  list.innerHTML = '';
+  if (!data.length) {
+    list.innerHTML = '<div class="empty"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>No pending approvals</div>';
+  }
+  data.forEach(a => addApprovalCard(a));
+  updateApprovalsBadge();
+}
+
+function addApprovalCard(action) {
+  const list = document.getElementById('approvals-list');
+  // Remove empty state
+  const empty = list.querySelector('.empty');
+  if (empty) empty.parentElement.remove();
+
+  const card = document.createElement('div');
+  card.className = 'approval-card';
+  card.id = 'approval-' + action.id;
+  card.innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:flex-start">
+      <div>
+        <div class="approval-tool">${escHtml(action.tool)}</div>
+        <div class="approval-session">Session: ${escHtml(action.session_label)} (${escHtml(action.session_id.slice(0,8))}…)</div>
+      </div>
+      <div class="approval-timer" id="timer-${action.id}">…</div>
+    </div>
+    <div class="approval-args">${escHtml(JSON.stringify(action.args, null, 2))}</div>
+    <div class="approval-actions">
+      <button class="btn btn-success btn-sm" onclick="approveAction('${action.id}')">Approve</button>
+      <button class="btn btn-danger btn-sm" onclick="denyAction('${action.id}')">Deny</button>
+    </div>`;
+  list.prepend(card);
+  startTimer(action.id, action.created_at, action.timeout_seconds || 60);
+  updateApprovalsBadge();
+}
+
+function removeApprovalCard(id) {
+  const card = document.getElementById('approval-' + id);
+  if (card) card.remove();
+  if (pendingTimers[id]) { clearInterval(pendingTimers[id]); delete pendingTimers[id]; }
+  if (!document.querySelector('.approval-card')) {
+    document.getElementById('approvals-list').innerHTML =
+      '<div class="empty"><svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>No pending approvals</div>';
+  }
+  updateApprovalsBadge();
+}
+
+function startTimer(id, createdAt, timeout) {
+  const el = document.getElementById('timer-' + id);
+  const deadline = new Date(createdAt).getTime() + timeout * 1000;
+  pendingTimers[id] = setInterval(() => {
+    const left = Math.max(0, Math.round((deadline - Date.now()) / 1000));
+    if (el) el.textContent = `Auto-deny in ${left}s`;
+  }, 500);
+}
+
+function updateApprovalsBadge() {
+  const count = document.querySelectorAll('.approval-card').length;
+  const badge = document.getElementById('approvals-badge');
+  badge.textContent = count;
+  badge.classList.toggle('show', count > 0);
+}
+
+async function approveAction(id) {
+  await fetch(`/api/approvals/${id}/approve`, { method: 'POST' });
+  removeApprovalCard(id);
+  toast('Approved');
+}
+
+async function denyAction(id) {
+  await fetch(`/api/approvals/${id}/deny`, { method: 'POST' });
+  removeApprovalCard(id);
+  toast('Denied');
+}
+
+// ── Secrets ────────────────────────────────────────────────────────────────────
+async function loadSecrets() {
+  const res = await fetch('/api/secrets');
+  const data = await res.json();
+  const tbody = document.getElementById('secrets-tbody');
+  tbody.innerHTML = '';
+  editingSecret = null;
+
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="4"><div class="empty">No secrets yet</div></td></tr>';
+    document.getElementById('secrets-badge').classList.remove('show');
+    return;
+  }
+
+  let expiredCount = 0;
+  data.forEach(s => {
+    const expiryInfo = getExpiryInfo(s.expires_at);
+    if (expiryInfo.expired) expiredCount++;
+
+    const row = document.createElement('tr');
+    row.id = 'row-' + s.name;
+    row.innerHTML = `
+      <td><strong>${escHtml(s.name)}</strong><br><span style="font-size:11px;color:var(--text2)">${escHtml(s.metadata?.description || '')}</span></td>
+      <td><span class="badge badge-type">${escHtml(s.type)}</span></td>
+      <td>${expiryInfo.badge}</td>
+      <td>
+        <button class="btn btn-ghost btn-sm" onclick="toggleEdit('${s.name}')">Edit</button>
+        <button class="btn btn-danger btn-sm" onclick="deleteSecret('${s.name}')">Del</button>
+      </td>`;
+    tbody.appendChild(row);
+
+    // Edit panel row (hidden by default)
+    const editRow = document.createElement('tr');
+    editRow.id = 'edit-row-' + s.name;
+    editRow.className = 'edit-row';
+    editRow.style.display = 'none';
+    editRow.innerHTML = `<td colspan="4"><div class="edit-panel" id="edit-panel-${s.name}"></div></td>`;
+    tbody.appendChild(editRow);
+  });
+
+  const badge = document.getElementById('secrets-badge');
+  badge.textContent = expiredCount;
+  badge.classList.toggle('show', expiredCount > 0);
+}
+
+function getExpiryInfo(expiresAt) {
+  if (!expiresAt) return { badge: '<span style="color:var(--text2);font-size:12px">—</span>', expired: false };
+  const today = new Date(); today.setHours(0,0,0,0);
+  const exp = new Date(expiresAt);
+  const diff = Math.round((exp - today) / 86400000);
+  if (diff < 0) return { badge: '<span class="badge badge-expired">EXPIRED</span>', expired: true };
+  if (diff <= expiryWarningDays) return { badge: `<span class="badge badge-warn">${diff}d left</span>`, expired: false };
+  return { badge: `<span class="badge badge-ok">${expiresAt}</span>`, expired: false };
+}
+
+function toggleEdit(name) {
+  const editRow = document.getElementById('edit-row-' + name);
+  if (editingSecret === name) {
+    editRow.style.display = 'none';
+    editingSecret = null;
+    return;
+  }
+  // Close any open edit
+  if (editingSecret) {
+    const prev = document.getElementById('edit-row-' + editingSecret);
+    if (prev) prev.style.display = 'none';
+  }
+  editingSecret = name;
+  editRow.style.display = '';
+  renderEditPanel(name);
+}
+
+async function renderEditPanel(name) {
+  const panel = document.getElementById('edit-panel-' + name);
+  // Get full secret info from the table data (no value exposed from server)
+  const res = await fetch('/api/secrets');
+  const all = await res.json();
+  const s = all.find(x => x.name === name);
+  if (!s) return;
+
+  panel.innerHTML = `
+    <div style="font-size:13px;font-weight:600;margin-bottom:12px;color:var(--accent)">Editing: ${escHtml(name)}</div>
+    <div class="form-row">
+      <div>
+        <label>Type</label>
+        <select id="e-type-${name}" onchange="onEditTypeChange('${name}')">
+          <option value="api_token" ${s.type==='api_token'?'selected':''}>api_token</option>
+          <option value="ssh_password" ${s.type==='ssh_password'?'selected':''}>ssh_password</option>
+          <option value="ssh_key" ${s.type==='ssh_key'?'selected':''}>ssh_key</option>
+        </select>
+      </div>
+      <div>
+        <label>New Value <span style="color:var(--text2)">(leave blank to keep current)</span></label>
+        <input type="password" id="e-value-${name}" placeholder="Retype to change"
+          oninput="updateStrength(this.value, 'e-strength-${name}')"/>
+        <div id="e-strength-wrap-${name}" style="display:${s.type==='ssh_password'?'block':'none'}">
+          <div class="strength-bar-wrap"><div class="strength-bar" id="e-strength-bar-${name}"></div></div>
+          <div class="strength-label" id="e-strength-label-${name}"></div>
+        </div>
+      </div>
+      <div>
+        <label>Expires At</label>
+        <input type="date" id="e-expires-${name}" value="${escHtml(s.expires_at || '')}"/>
+      </div>
+      <div>
+        <label>Description</label>
+        <input type="text" id="e-desc-${name}" value="${escHtml(s.metadata?.description || '')}"/>
+      </div>
+      <div>
+        <label>Trusted Domains <span style="color:var(--text2)">(auto-approve)</span></label>
+        <input type="text" id="e-domains-${name}" value="${escHtml((s.trusted_domains||[]).join(', '))}"/>
+      </div>
+      <div>
+        <label>Auto-approve timeout (min)</label>
+        <input type="number" id="e-autoapprove-${name}" value="${s.auto_approve_minutes ?? 0}" min="0" style="width:100px"/>
+      </div>
+      <div>
+        <label>Inject As</label>
+        <input type="text" id="e-inject-${name}" list="inject-options" value="${escHtml(s.inject_as || 'bearer')}"/>
+      </div>
+    </div>
+    <div id="e-strength-warn-${name}" class="alert alert-warn" style="display:none;margin-bottom:10px">
+      Weak password — consider using a stronger credential before saving.
+    </div>
+    <div style="display:flex;gap:8px">
+      <button class="btn btn-primary btn-sm" onclick="saveEdit('${name}')">Save</button>
+      <button class="btn btn-ghost btn-sm" onclick="toggleEdit('${name}')">Cancel</button>
+    </div>`;
+}
+
+function onEditTypeChange(name) {
+  const t = document.getElementById('e-type-' + name).value;
+  document.getElementById('e-strength-wrap-' + name).style.display = t === 'ssh_password' ? 'block' : 'none';
+}
+
+async function saveEdit(name) {
+  const type = document.getElementById('e-type-' + name).value;
+  const newValue = document.getElementById('e-value-' + name).value;
+  const patch = {
+    type,
+    description: document.getElementById('e-desc-' + name).value,
+    expires_at: document.getElementById('e-expires-' + name).value || null,
+    trusted_domains: document.getElementById('e-domains-' + name).value.split(',').map(t => t.trim()).filter(Boolean),
+    auto_approve_minutes: parseInt(document.getElementById('e-autoapprove-' + name).value) || 0,
+    inject_as: document.getElementById('e-inject-' + name).value || 'bearer',
+  };
+  if (newValue) patch.value = newValue;
+
+  const res = await fetch(`/api/secrets/${encodeURIComponent(name)}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch)
+  });
+  if (res.ok) { toast('Secret updated'); loadSecrets(); }
+  else { const d = await res.json(); toast('Error: ' + (d.detail || 'failed'), true); }
+}
+
+function onTypeChange() {
+  const t = document.getElementById('s-type').value;
+  document.getElementById('s-strength-wrap').style.display = t === 'ssh_password' ? 'block' : 'none';
+}
+
+async function addSecret() {
+  const name = document.getElementById('s-name').value.trim();
+  const type = document.getElementById('s-type').value;
+  const value = document.getElementById('s-value').value;
+  const expires = document.getElementById('s-expires').value;
+  const desc = document.getElementById('s-desc').value.trim();
+  const trusted_domains = document.getElementById('s-domains').value.split(',').map(t => t.trim()).filter(Boolean);
+  const auto_approve_minutes = parseInt(document.getElementById('s-autoapprove').value) || 0;
+  const inject_as = document.getElementById('s-inject').value || 'bearer';
+
+  if (!name || !value) { toast('Name and value are required', true); return; }
+
+  const res = await fetch('/api/secrets', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name, type, value, allowed_tools: ['get_placeholder', 'ssh_exec', 'api_call'], host_pattern: '', url_pattern: '', description: desc, expires_at: expires || null, trusted_domains, auto_approve_minutes, inject_as }),
+  });
+  if (res.ok) {
+    toast('Secret added');
+    ['s-name','s-value','s-desc'].forEach(id => document.getElementById(id).value = '');
+    document.getElementById('s-expires').value = '';
+    document.getElementById('s-domains').value = '';
+    document.getElementById('s-autoapprove').value = '0';
+    document.getElementById('s-inject').value = 'bearer';
+    loadSecrets();
+  } else {
+    const d = await res.json(); toast('Error: ' + (d.detail || 'failed'), true);
+  }
+}
+
+async function deleteSecret(name) {
+  if (!confirm(`Delete secret "${name}"?`)) return;
+  await fetch(`/api/secrets/${encodeURIComponent(name)}`, { method: 'DELETE' });
+  toast('Deleted');
+  loadSecrets();
+}
+
+// ── Password strength meter ────────────────────────────────────────────────────
+function updateStrength(val, prefix) {
+  const bar = document.getElementById(prefix + '-bar');
+  const label = document.getElementById(prefix + '-label');
+  const warn = document.getElementById(prefix.replace('s-strength','s-strength-warn').replace('e-strength','e-strength-warn') + '');
+
+  if (!val) {
+    if (bar) { bar.style.width = '0'; bar.style.background = 'var(--border)'; }
+    if (label) label.textContent = '';
+    return;
+  }
+
+  // Simple entropy-based scoring
+  let score = 0;
+  if (val.length >= 8) score++;
+  if (val.length >= 12) score++;
+  if (/[A-Z]/.test(val)) score++;
+  if (/[a-z]/.test(val)) score++;
+  if (/[0-9]/.test(val)) score++;
+  if (/[^A-Za-z0-9]/.test(val)) score++;
+
+  const levels = [
+    { pct: '16%', color: '#dc2626', text: 'Very weak', weak: true },
+    { pct: '33%', color: '#ea580c', text: 'Weak', weak: true },
+    { pct: '50%', color: '#d97706', text: 'Fair', weak: true },
+    { pct: '66%', color: '#ca8a04', text: 'Good', weak: false },
+    { pct: '83%', color: '#65a30d', text: 'Strong', weak: false },
+    { pct: '100%', color: '#16a34a', text: 'Very strong', weak: false },
+  ];
+  const idx = Math.min(score, 5);
+  const lv = levels[idx];
+
+  if (bar) { bar.style.width = lv.pct; bar.style.background = lv.color; }
+  if (label) { label.textContent = lv.text; label.style.color = lv.color; }
+
+  // Show warning for weak passwords (only for the add form — check surrounding elements)
+  const warnId1 = 's-strength-warn';
+  const warnId2 = prefix.startsWith('e-') ? 'e-strength-warn-' + prefix.split('-').pop() : null;
+  const warnEl = document.getElementById(warnId1) || (warnId2 ? document.getElementById(warnId2) : null);
+  if (warnEl) warnEl.style.display = lv.weak ? 'block' : 'none';
+}
+
+
+// ── Audit ──────────────────────────────────────────────────────────────────────
+async function loadAudit() {
+  const res = await fetch('/api/audit?limit=100');
+  const data = await res.json();
+  const tbody = document.getElementById('audit-tbody');
+  tbody.innerHTML = '';
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="7"><div class="empty">No audit entries</div></td></tr>';
+    return;
+  }
+  [...data].reverse().forEach(e => {
+    const row = document.createElement('tr');
+    const ts = e.timestamp ? new Date(e.timestamp).toLocaleTimeString() : '—';
+    const ok = e.approved ? '<span style="color:var(--success)">✓</span>' : '<span style="color:var(--danger)">✗</span>';
+    row.innerHTML = `
+      <td style="white-space:nowrap">${ts}</td>
+      <td>${escHtml(e.session_label || e.session_id?.slice(0,8) || '—')}</td>
+      <td><span class="badge badge-type">${escHtml(e.tool || '—')}</span></td>
+      <td class="mono" style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(JSON.stringify(e.args || {}))}</td>
+      <td class="mono" style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(String(e.result_preview || '').slice(0,80))}</td>
+      <td>${ok}</td>
+      <td>${e.duration_ms ?? '—'}</td>`;
+    tbody.appendChild(row);
+  });
+}
+
+// ── Settings ───────────────────────────────────────────────────────────────────
+async function loadSettings() {
+  const res = await fetch('/api/settings');
+  if (!res.ok) return;
+  const d = await res.json();
+  document.getElementById('cfg-scrub').value = d.scrub_mode || 'scrub_known';
+  document.getElementById('cfg-timeout').value = d.approval_timeout_seconds ?? 60;
+  document.getElementById('cfg-ttl').value = d.session_ttl_hours ?? 8;
+  document.getElementById('cfg-expiry-warn').value = d.expiry_warning_days ?? 7;
+  expiryWarningDays = d.expiry_warning_days ?? 7;
+}
+
+async function saveSettings() {
+  const patch = {
+    scrub_mode: document.getElementById('cfg-scrub').value,
+    approval_timeout_seconds: parseInt(document.getElementById('cfg-timeout').value),
+    session_ttl_hours: parseInt(document.getElementById('cfg-ttl').value),
+    expiry_warning_days: parseInt(document.getElementById('cfg-expiry-warn').value),
+  };
+  const res = await fetch('/api/settings', {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify(patch),
+  });
+  if (res.ok) { expiryWarningDays = patch.expiry_warning_days; toast('Settings saved'); }
+  else toast('Save failed', true);
+}
+
+// ── Hosts ──────────────────────────────────────────────────────────────────────
+async function generateEnrollmentCode() {
+  const label = document.getElementById('h-label').value.trim();
+  if (!label) { toast('Enter a host label first', true); return; }
+  const res = await fetch('/api/hosts/enrollment', {
+    method: 'POST', headers: {'content-type': 'application/json'},
+    body: JSON.stringify({ label }),
+  });
+  if (!res.ok) { toast('Failed to generate code', true); return; }
+  const data = await res.json();
+  document.getElementById('enrollment-code-val').textContent = data.enrollment_code;
+  document.getElementById('enrollment-cmd').textContent =
+    `python3 broker_enroll.py http://BROKER_HOST:8081 ${data.enrollment_code}`;
+  document.getElementById('enrollment-result').style.display = 'block';
+}
+
+async function loadHosts() {
+  const res = await fetch('/api/hosts');
+  if (!res.ok) return;
+  const data = await res.json();
+  const tbody = document.getElementById('hosts-tbody');
+  tbody.innerHTML = '';
+  if (!data.length) {
+    tbody.innerHTML = '<tr><td colspan="6"><div class="empty">No hosts enrolled yet</div></td></tr>';
+    return;
+  }
+  data.forEach(h => {
+    const enrolled = new Date(h.enrolled_at * 1000).toLocaleDateString();
+    const statusBadge = h.revoked
+      ? '<span class="badge badge-expired">Revoked</span>'
+      : '<span class="badge badge-ok">Active</span>';
+    const secretPills = (h.allowed_secrets || []).map(s => `<span class="pill">${escHtml(s)}</span>`).join('') || '<span style="color:var(--text2);font-size:12px">none</span>';
+    const row = document.createElement('tr');
+    row.innerHTML = `
+      <td><strong>${escHtml(h.label)}</strong></td>
+      <td class="mono" style="font-size:11px">${escHtml(h.id.slice(0,8))}…</td>
+      <td>${enrolled}</td>
+      <td>${secretPills}</td>
+      <td>${statusBadge}</td>
+      <td>
+        <button class="btn btn-ghost btn-sm" onclick="manageHostSecrets('${h.id}','${escHtml(h.label)}')">Secrets</button>
+        ${!h.revoked ? `<button class="btn btn-danger btn-sm" onclick="revokeHost('${h.id}','${escHtml(h.label)}')">Revoke</button>` : ''}
+      </td>`;
+    tbody.appendChild(row);
+  });
+}
+
+async function revokeHost(hostId, label) {
+  if (!confirm(`Revoke host "${label}"? All active sessions will be invalidated immediately.`)) return;
+  const res = await fetch(`/api/hosts/${hostId}/revoke`, { method: 'POST' });
+  if (res.ok) { toast(`Host "${label}" revoked`); loadHosts(); }
+  else toast('Revoke failed', true);
+}
+
+async function manageHostSecrets(hostId, label) {
+  // Fetch current host + all secrets
+  const [hostsRes, secretsRes] = await Promise.all([fetch('/api/hosts'), fetch('/api/secrets')]);
+  const allHosts = await hostsRes.json();
+  const allSecrets = await secretsRes.json();
+  const host = allHosts.find(h => h.id === hostId);
+  const current = new Set(host?.allowed_secrets || []);
+
+  const choices = allSecrets.map(s =>
+    `<label style="display:flex;align-items:center;gap:8px;padding:4px 0;cursor:pointer">
+      <input type="checkbox" value="${escHtml(s.name)}" ${current.has(s.name) ? 'checked' : ''}/>
+      ${escHtml(s.name)}
+    </label>`
+  ).join('');
+
+  // Simple inline modal using a toast-style overlay
+  const overlay = document.createElement('div');
+  overlay.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:100;display:flex;align-items:center;justify-content:center';
+  overlay.innerHTML = `
+    <div style="background:var(--surface);border-radius:12px;padding:24px;min-width:320px;max-width:480px;width:90%">
+      <div style="font-weight:600;font-size:15px;margin-bottom:4px">Manage Secrets — ${escHtml(label)}</div>
+      <p style="font-size:12px;color:var(--text2);margin-bottom:16px">Select which secrets this host can access.</p>
+      <div style="max-height:240px;overflow-y:auto;border:1px solid var(--border);border-radius:6px;padding:8px 12px;margin-bottom:16px">${choices || '<span style="color:var(--text2)">No secrets registered yet.</span>'}</div>
+      <div style="display:flex;gap:8px;justify-content:flex-end">
+        <button class="btn btn-ghost btn-sm" onclick="this.closest('[style*=fixed]').remove()">Cancel</button>
+        <button class="btn btn-primary btn-sm" id="save-host-secrets-btn">Save</button>
+      </div>
+    </div>`;
+  document.body.appendChild(overlay);
+
+  overlay.querySelector('#save-host-secrets-btn').onclick = async () => {
+    const selected = [...overlay.querySelectorAll('input[type=checkbox]:checked')].map(el => el.value);
+    const res = await fetch(`/api/hosts/${hostId}/secrets`, {
+      method: 'PATCH', headers: {'content-type': 'application/json'},
+      body: JSON.stringify({ allowed_secrets: selected }),
+    });
+    if (res.ok) { toast('Secrets updated'); overlay.remove(); loadHosts(); }
+    else toast('Update failed', true);
+  };
+}
+
+// ── Utils ──────────────────────────────────────────────────────────────────────
+function escHtml(str) {
+  return String(str ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+let toastTimer;
+function toast(msg, isErr) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.background = isErr ? '#7f1d1d' : '#1e293b';
+  el.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2500);
+}
+
+// ── Enter on unlock form ───────────────────────────────────────────────────────
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && document.getElementById('unlock-screen').style.display !== 'none') unlock();
+});
+</script>
+</body>
+</html>

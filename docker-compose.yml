@@ -1,0 +1,26 @@
+services:
+  broker:
+    build: .
+    container_name: secrets-broker
+    ports:
+      - "8080:8080"
+      - "8081:8081"
+      - "8888:8888"
+    volumes:
+      - broker-data:/data
+    environment:
+      - STORE_PATH=/data/secrets.enc
+      - AUDIT_PATH=/data/audit.log
+      - SETTINGS_PATH=/data/settings.json
+      - MITM_DIR=/data/mitmproxy
+      - HOSTS_PATH=/data/hosts.json
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8080/api/status')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+volumes:
+  broker-data:
+    driver: local
