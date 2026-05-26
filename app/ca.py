@@ -10,6 +10,10 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
+
+def _utcnow() -> datetime.datetime:
+    return datetime.datetime.now(datetime.timezone.utc)
+
 CA_KEY_PATH = Path(os.getenv("CA_KEY_PATH", "/data/broker-ca.key"))
 CA_CERT_PATH = Path(os.getenv("CA_CERT_PATH", "/data/broker-ca.crt"))
 SERVER_KEY_PATH = Path(os.getenv("SERVER_KEY_PATH", "/data/server.key"))
@@ -28,9 +32,14 @@ def _load_or_generate():
     CA_KEY_PATH.parent.mkdir(parents=True, exist_ok=True)
 
     if CA_KEY_PATH.exists() and CA_CERT_PATH.exists():
-        _ca_key = serialization.load_pem_private_key(CA_KEY_PATH.read_bytes(), password=None)
-        _ca_cert = x509.load_pem_x509_certificate(CA_CERT_PATH.read_bytes())
-        return
+        try:
+            _ca_key = serialization.load_pem_private_key(CA_KEY_PATH.read_bytes(), password=None)
+            _ca_cert = x509.load_pem_x509_certificate(CA_CERT_PATH.read_bytes())
+            return
+        except Exception:
+            # CA files corrupted — fall through and regenerate.
+            _ca_key = None
+            _ca_cert = None
 
     _ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([
@@ -42,8 +51,8 @@ def _load_or_generate():
         .subject_name(name).issuer_name(name)
         .public_key(_ca_key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(datetime.datetime.utcnow())
-        .not_valid_after(datetime.datetime.utcnow() + datetime.timedelta(days=3650))
+        .not_valid_before(_utcnow())
+        .not_valid_after(_utcnow() + datetime.timedelta(days=3650))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .add_extension(x509.KeyUsage(
             digital_signature=True, content_commitment=False, key_encipherment=False,
@@ -81,8 +90,8 @@ def get_ssl_context_for_host(hostname: str) -> ssl.SSLContext:
             .issuer_name(_ca_cert.subject)
             .public_key(key.public_key())
             .serial_number(x509.random_serial_number())
-            .not_valid_before(datetime.datetime.utcnow())
-            .not_valid_after(datetime.datetime.utcnow() + datetime.timedelta(days=365))
+            .not_valid_before(_utcnow())
+            .not_valid_after(_utcnow() + datetime.timedelta(days=365))
             .add_extension(x509.SubjectAlternativeName(sans), critical=False)
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .sign(_ca_key, hashes.SHA256())
@@ -124,8 +133,8 @@ def get_server_cert_paths() -> tuple[Path, Path]:
         .issuer_name(_ca_cert.subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(datetime.datetime.utcnow())
-        .not_valid_after(datetime.datetime.utcnow() + datetime.timedelta(days=825))
+        .not_valid_before(_utcnow())
+        .not_valid_after(_utcnow() + datetime.timedelta(days=825))
         .add_extension(x509.SubjectAlternativeName(sans), critical=False)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .sign(_ca_key, hashes.SHA256())

@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -31,8 +31,9 @@ class HostAuthMiddleware(BaseHTTPMiddleware):
         if request.url.path in self._OPEN_PATHS:
             return await call_next(request)
 
-        # Legacy mode: no hosts enrolled → no auth required
-        if not hosts.has_enrolled_hosts():
+        # Legacy mode: no host has *ever* been enrolled → no auth required.
+        # Once any host has been enrolled, auth is mandatory even if all are later revoked.
+        if not hosts.auth_required():
             return await call_next(request)
 
         token = request.headers.get("X-Host-Token")
@@ -78,6 +79,20 @@ app.add_middleware(
 class EnrollRequest(BaseModel):
     enrollment_code: str
     public_key_pem: str
+
+    @field_validator("enrollment_code")
+    @classmethod
+    def _v_code(cls, v: str) -> str:
+        if not v or len(v) > 200:
+            raise ValueError("enrollment_code must be 1–200 chars")
+        return v
+
+    @field_validator("public_key_pem")
+    @classmethod
+    def _v_pem(cls, v: str) -> str:
+        if not v or len(v) > 65536:
+            raise ValueError("public_key_pem must be 1–65536 chars")
+        return v
 
 
 class AuthRequest(BaseModel):

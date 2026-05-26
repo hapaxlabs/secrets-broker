@@ -4,10 +4,15 @@ from typing import Optional
 
 _registry: dict[str, dict] = {}
 _LIFETIME_SECONDS = 600  # 10 min max even if unused
+_MAX_ACTIVE = 10_000
 
 
 def issue(secret_name: str) -> str:
     _cleanup()
+    if len(_registry) >= _MAX_ACTIVE:
+        # Drop the oldest entry to bound memory.
+        oldest = min(_registry.items(), key=lambda kv: kv[1]["issued_at"])
+        _registry.pop(oldest[0], None)
     token = "BRK_" + secrets.token_hex(8)
     _registry[token] = {"secret_name": secret_name, "issued_at": time.time()}
     return token
@@ -24,12 +29,15 @@ def resolve(token: str) -> Optional[str]:
 
 
 def peek(token: str) -> Optional[str]:
-    """Return secret_name without burning (for approval display only)."""
+    """Return secret_name without burning (for approval display only).
+
+    Does NOT mutate the registry — callers can race-free call peek() then resolve().
+    Expired entries are reaped lazily by _cleanup() in issue() and list_active().
+    """
     entry = _registry.get(token)
     if entry is None:
         return None
     if time.time() - entry["issued_at"] > _LIFETIME_SECONDS:
-        _registry.pop(token, None)
         return None
     return entry["secret_name"]
 

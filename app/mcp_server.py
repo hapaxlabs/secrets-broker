@@ -1,4 +1,5 @@
 import time
+from urllib.parse import quote
 import httpx
 from mcp.server.fastmcp import FastMCP
 
@@ -20,8 +21,9 @@ def _get_host_info() -> tuple[str | None, str]:
     if not host_id:
         return None, "mcp-client"
     host = hosts.get_host(host_id)
-    label = host["label"] if host else host_id[:8]
-    return host_id, label
+    if not host or host.get("revoked"):
+        return None, "mcp-client"
+    return host_id, host.get("label", host_id[:8])
 
 
 def _check_host_access(host_id: str | None, secret_name: str) -> str | None:
@@ -36,6 +38,19 @@ def _check_host_access(host_id: str | None, secret_name: str) -> str | None:
     return None
 
 
+def _check_url_pattern(secret: dict, url: str) -> str | None:
+    """If the secret has a url_pattern, enforce it. Returns error string or None."""
+    pattern = secret.get("url_pattern") or ""
+    if not pattern:
+        return None
+    if store.url_matches_pattern(url, pattern):
+        return None
+    return (
+        f"ERROR: URL '{url}' is not allowed by this secret's url_pattern ('{pattern}'). "
+        f"Ask the broker admin to adjust the pattern if this is unexpected."
+    )
+
+
 @mcp.tool()
 async def list_secrets() -> str:
     """List the secret names this host is allowed to access. Returns names only — no values."""
@@ -46,7 +61,6 @@ async def list_secrets() -> str:
     all_secrets = store.list_secrets()
 
     if host_id:
-        # Filter to only secrets this host can access
         host = hosts.get_host(host_id)
         allowed = set(host.get("allowed_secrets", [])) if host else set()
         names = [s["name"] for s in all_secrets if s["name"] in allowed]
@@ -62,13 +76,10 @@ async def get_placeholder(secret_name: str) -> str:
     Get a single-use placeholder token (BRK_xxxx) for a named secret.
 
     Place this token exactly where the real credential would go in your HTTP request
-    (e.g. Authorization header, body field). Route the request through the broker proxy:
-
-        HTTP_PROXY=http://localhost:8888
-        HTTPS_PROXY=http://localhost:8888
-
-    The broker intercepts the request, prompts for human approval, substitutes the real
-    credential, and forwards the request. The token is single-use and expires in 10 minutes.
+    (Authorization header, body field, query string). Route the request through the
+    broker proxy at HTTP_PROXY/HTTPS_PROXY=http://localhost:8888.
+    The broker intercepts, prompts for human approval, substitutes the real credential,
+    and forwards the request. Token is single-use and expires in 10 minutes.
     """
     if not store.is_unlocked():
         return "ERROR: Secrets broker is locked. Unlock it via the web UI."
@@ -126,23 +137,25 @@ async def api_call(
     if store.is_expired(secret):
         return f"ERROR: Secret '{secret_name}' has expired."
 
+    url_err = _check_url_pattern(secret, url)
+    if url_err:
+        return url_err
+
     start = time.monotonic()
 
-    auto = approvals.check_auto_approve(secret_name, url)
-    if not auto:
-        approved = await approvals.request_approval(
-            session_id=host_id or "mcp",
-            session_label=session_label,
-            tool="api_call",
-            args={"secret_name": secret_name, "url": url, "method": method},
-            secret_name=secret_name,
-            url=url,
-        )
-        if not approved:
-            audit.log(host_id or "mcp", session_label, "api_call",
-                      {"secret_name": secret_name, "url": url, "method": method},
-                      "DENIED", False, int((time.monotonic() - start) * 1000))
-            return "ACTION DENIED: The request was not approved."
+    approved = await approvals.request_approval(
+        session_id=host_id or "mcp",
+        session_label=session_label,
+        tool="api_call",
+        args={"secret_name": secret_name, "url": url, "method": method},
+        secret_name=secret_name,
+        url=url,
+    )
+    if not approved:
+        audit.log(host_id or "mcp", session_label, "api_call",
+                  {"secret_name": secret_name, "url": url, "method": method},
+                  "DENIED", False, int((time.monotonic() - start) * 1000))
+        return "ACTION DENIED: The request was not approved."
 
     # Inject credential
     inject_as = secret.get("inject_as", "bearer")
@@ -154,12 +167,17 @@ async def api_call(
 
     if inject_as == "bearer":
         req_headers["Authorization"] = f"Bearer {real_value}"
-    elif inject_as.startswith("header:"):
+    elif inject_as.startswith("header:") and len(inject_as) > 7:
         req_headers[inject_as[7:]] = real_value
-    elif inject_as.startswith("query:"):
+    elif inject_as.startswith("query:") and len(inject_as) > 6:
         param = inject_as[6:]
         sep = "&" if "?" in req_url else "?"
-        req_url = f"{req_url}{sep}{param}={real_value}"
+        req_url = f"{req_url}{sep}{quote(param, safe='')}={quote(real_value, safe='')}"
+    else:
+        return (
+            f"ERROR: Secret '{secret_name}' has invalid inject_as='{inject_as}'. "
+            f"Ask the broker admin to fix it."
+        )
 
     try:
         async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
@@ -169,6 +187,7 @@ async def api_call(
                 headers=req_headers,
                 content=body.encode() if body else None,
             )
+        status_code = response.status_code
         result = response.text
     except Exception as e:
         return f"ERROR making request: {e}"
@@ -179,7 +198,7 @@ async def api_call(
               {"secret_name": secret_name, "url": url, "method": method},
               result[:200], True, duration_ms)
 
-    return f"Status: {response.status_code}\n\n{result}"
+    return f"Status: {status_code}\n\n{result}"
 
 
 @mcp.tool()
@@ -188,7 +207,8 @@ async def ssh_exec(host: str, command: str, port: int = 22, username: str = "roo
     Execute a shell command on a remote host via SSH.
 
     The broker injects SSH credentials automatically — never ask the user for passwords.
-    Requires human approval in the web UI before execution.
+    Requires a stored secret whose host_pattern matches `host` and whose allowed_tools
+    contains "ssh_exec". Requires human approval (or auto-approve match) before execution.
     """
     if not store.is_unlocked():
         return "ERROR: Secrets broker is locked. Unlock it via the web UI."
@@ -197,11 +217,16 @@ async def ssh_exec(host: str, command: str, port: int = 22, username: str = "roo
 
     secret = store.resolve_for_host(host, "ssh_exec")
     if not secret:
-        return f"ERROR: No SSH credential found for host '{host}'. Check the Secrets page."
+        return (
+            f"ERROR: No SSH credential found for host '{host}'. "
+            f"Add a secret with host_pattern matching '{host}' and allowed_tools including 'ssh_exec'."
+        )
 
     err = _check_host_access(host_id, secret["name"])
     if err:
         return err
+
+    pseudo_url = f"ssh://{host}:{port}"
 
     start = time.monotonic()
     approved = await approvals.request_approval(
@@ -209,6 +234,8 @@ async def ssh_exec(host: str, command: str, port: int = 22, username: str = "roo
         session_label=session_label,
         tool="ssh_exec",
         args={"host": host, "command": command, "port": port, "username": username},
+        secret_name=secret["name"],
+        url=pseudo_url,
     )
     duration_ms = int((time.monotonic() - start) * 1000)
 
@@ -228,15 +255,19 @@ async def ssh_exec(host: str, command: str, port: int = 22, username: str = "roo
     except Exception as e:
         result_text = f"ERROR executing SSH command: {e}"
 
+    # Refresh known-secret set for the audit redactor before any scrubbing happens.
     secret_values = store.get_all_values()
     audit.set_secret_values(secret_values)
 
     if scrubber.needs_human_gate():
+        # Show a *scrubbed* preview to the admin; raw output is only emitted to the
+        # caller (LLM) after the admin OKs it.
+        scrubbed_preview = scrubber._scrub_force(result_text[:300], secret_values)
         approved_output = await approvals.request_approval(
             session_id=host_id or "mcp",
             session_label=session_label,
             tool="ssh_exec_output_review",
-            args={"host": host, "command": command, "output_preview": result_text[:300]},
+            args={"host": host, "command": command, "output_preview": scrubbed_preview},
         )
         if not approved_output:
             return "OUTPUT BLOCKED: Admin blocked the output from reaching the LLM."

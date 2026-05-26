@@ -6,11 +6,12 @@ then runs two servers concurrently:
   - HTTP  8081: MCP server (no TLS needed for localhost-to-localhost)
 """
 import asyncio
+import signal
 import uvicorn
 from app.ca import initialize, get_server_cert_paths
 
 
-async def main():
+async def _run_servers():
     initialize()
     key_path, cert_path = get_server_cert_paths()
 
@@ -27,7 +28,32 @@ async def main():
         log_level="info",
     ))
 
-    await asyncio.gather(https_server.serve(), mcp_server.serve())
+    loop = asyncio.get_event_loop()
+
+    def _shutdown():
+        https_server.should_exit = True
+        mcp_server.should_exit = True
+
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(sig, _shutdown)
+        except NotImplementedError:
+            # Windows or restricted environments — fall back to default behaviour.
+            pass
+
+    results = await asyncio.gather(
+        https_server.serve(),
+        mcp_server.serve(),
+        return_exceptions=True,
+    )
+    for r in results:
+        if isinstance(r, BaseException) and not isinstance(r, asyncio.CancelledError):
+            raise r
 
 
-asyncio.run(main())
+def main():
+    asyncio.run(_run_servers())
+
+
+if __name__ == "__main__":
+    main()
